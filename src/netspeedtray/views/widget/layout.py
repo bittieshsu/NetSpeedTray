@@ -11,8 +11,8 @@ from PyQt6.QtWidgets import QWidget
 from netspeedtray import constants
 from netspeedtray.utils.taskbar_utils import (is_small_taskbar, get_taskbar_info, horizontal_taskbar_strip,
                                               vertical_taskbar_strip, dock_signature)
-from netspeedtray.utils.helpers import (memory_label_width, effective_display_mode, hw_suffix_reference,
-                                        temperature_unit, line_spacing_px, hardware_slots)
+from netspeedtray.utils.helpers import (memory_label_width, memory_below_label_width, effective_display_mode,
+                                        hw_suffix_reference, temperature_unit, line_spacing_px, hardware_slots)
 
 
 if TYPE_CHECKING:
@@ -40,11 +40,20 @@ class WidgetLayoutManager:
     def setup_window_properties(self) -> None:
         """Set Qt window flags and attributes for proper Windows integration."""
         self.logger.debug("Setting window properties...")
+        # WindowDoesNotAcceptFocus (native WS_EX_NOACTIVATE, #648): a click, a double-click, a drag or
+        # a tap on the widget never takes the keyboard from the app in front (a game keeps its focus).
+        # WA_ShowWithoutActivating below only covers showing it. Clicks, drags and the wheel are still
+        # delivered; the right-click menu still gets the keyboard - Qt activates the menu popup itself,
+        # and closing it hands the foreground back to that app. Answering WM_MOUSEACTIVATE with
+        # MA_NOACTIVATE alone is NOT enough: the app in front loses the foreground and nothing gets it
+        # (verified live, 2026-12-07). Set once here, before the native window exists - changing window
+        # flags later re-creates the window the taskbar dock (owner + Z-order) is built on.
         self.widget.setWindowFlags(
             Qt.WindowType.FramelessWindowHint |
             Qt.WindowType.WindowStaysOnTopHint |
             Qt.WindowType.Tool |
-            Qt.WindowType.NoDropShadowWindowHint
+            Qt.WindowType.NoDropShadowWindowHint |
+            Qt.WindowType.WindowDoesNotAcceptFocus
         )
         self.widget.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.widget.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
@@ -268,11 +277,15 @@ class WidgetLayoutManager:
                 # combined branch referenced an undefined local (latent UnboundLocalError;
                 # the #131 crash class).
                 _hw_label_style = self.widget.config.get('hardware_label_style', 'icons_colored')
-                label_offset = self.metrics.horizontalAdvance("CPU ") if _hw_label_style == "text" else 14
+                icon_col = constants.renderer.HW_ICON_LABEL_COL_PX
+                label_offset = self.metrics.horizontalAdvance("CPU ") if _hw_label_style == "text" else icon_col
                 # #250: the RAM/VRAM label cell, reserved only when the labels are on (same helper
-                # the renderer paints with). Zero when off, so no existing widget changes width.
-                mem_label_w = (memory_label_width(self.metrics)
-                               if self.widget.config.get("show_memory_labels", False) else 0)
+                # the renderer paints with). Zero when off, so no existing widget changes width. Icon
+                # style: the memory icon's cell, as wide as the CPU/GPU icon column.
+                _show_mem_labels = bool(self.widget.config.get("show_memory_labels", False))
+                mem_label_w = memory_label_width(self.metrics, _hw_label_style) if _show_mem_labels else 0
+                # Memory painted below its row: icon style puts its icon in the row's icon column (0).
+                mem_below_label_w = memory_below_label_width(self.metrics, _hw_label_style, _show_mem_labels)
                 # Memory column for the cpu_only / gpu_only / combined / cycle branches: a stable
                 # reference from the machine TOTAL, reserved whenever RAM/VRAM monitoring is on. It used
                 # to be reserved only once a live ram_used existed - never at the first resize, and
@@ -284,8 +297,8 @@ class WidgetLayoutManager:
                     draw_hardware_stats' label_col + mem_label_col + mem_num_col from its left margin, with
                     the stable worst-case reference - never a live total (proportional digits: 24.0 GB
                     paints wider than 15.7). Was label_offset ("CPU ") and no margin: 1-4 px clipped."""
-                    label_col = (self.metrics.horizontalAdvance(word) + 4 if _hw_label_style == "text" else 14)
-                    return margin + label_col + mem_label_w + self.metrics.horizontalAdvance(inline_mem_ref)
+                    label_col = (self.metrics.horizontalAdvance(word) + 4 if _hw_label_style == "text" else icon_col)
+                    return margin + label_col + mem_below_label_w + self.metrics.horizontalAdvance(inline_mem_ref)
 
                 # The usage rows' label cell in the one-row-at-a-time modes (cpu_only / gpu_only /
                 # combined / cycle): the renderer's label_col - text labels are the widest label + 4, not
